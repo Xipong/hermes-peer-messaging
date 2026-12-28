@@ -13,11 +13,11 @@ import os
 import re
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
-from hermes_cli.active_sessions import _FileLock
+from .host_storage import file_lock
 from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
@@ -32,13 +32,12 @@ MAX_ENVELOPE_BYTES = 64_000
 @contextmanager
 def _locked(inbox: Path, *, timeout=2.0):
     # Automatic receipts try once; explicit mutations retain a bounded wait.
-    try:
-        with _FileLock(inbox / ".lock", timeout=timeout):
-            yield
-    except RuntimeError as exc:
-        if isinstance(exc.__cause__, BlockingIOError):
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(file_lock(inbox / ".lock", timeout=timeout))
+        except TimeoutError as exc:
             raise TimeoutError("Peer inbox is busy; retry the operation") from exc
-        raise
+        yield
 
 
 def root(home):

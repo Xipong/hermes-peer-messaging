@@ -30,12 +30,8 @@ SCOPES = {"roots", "team", "all"}
 def owners(home):
     # Presence is advisory and never authorizes delivery.
     try:
-        from hermes_cli.active_sessions import _prune_dead, _read_entries, _state_path
-        # The host atomically publishes complete snapshots. Observe with its
-        # validation/liveness rules, without waiting on the writer lock or
-        # writing pruned leases back during an unrelated tool result.
-        entries = _read_entries(_state_path(home), strict=True)
-        return {item["session_id"] for item in _prune_dead(entries)}
+        from .host_storage import live_entries
+        return {item["session_id"] for item in live_entries(home)}
     except Exception:
         LOG.debug("Peer owner snapshot unavailable", exc_info=True)
         return None
@@ -380,6 +376,12 @@ def handler(operation):
 
 
 def register(ctx):
+    # Older Hermes releases support mail but have no carrier module or ctx method.
+    if callable(getattr(ctx, "register_tool_result_carrier", None)):
+        from .carriers import ReadyResultsCarrier
+
+        ctx.register_tool_result_carrier(ReadyResultsCarrier())
+
     def tool(name, operation, description, properties, required=(), emoji="📬"):
         schema = {"name": name, "description": description, "parameters": {
             "type": "object", "properties": properties, "required": list(required), "additionalProperties": False,

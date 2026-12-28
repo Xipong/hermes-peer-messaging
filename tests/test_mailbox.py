@@ -2,6 +2,7 @@
 import json
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from plugin_test_loader import load_plugin
 
 load_plugin()  # Spawned worker interpreters don't import pytest's conftest.
 box = import_module("peer-messaging.mailbox")
+file_lock = box.file_lock
 
 
 def _send_worker(args):
@@ -30,6 +32,10 @@ def _contended_worker(inbox, operation, key, ready, done, result):
             _send(inbox, "must not be queued while busy")
         elif operation == "read":
             snapshot = box.read_pending(inbox)
+        elif operation == "auto_ack":
+            box.acknowledge(inbox, [key], lock_timeout=0.0)
+        elif operation == "archive":
+            box.archive_pending(inbox)
         else:
             box.acknowledge(inbox, [key])
     except Exception as exc:
@@ -162,14 +168,14 @@ def test_concurrent_processes_cannot_overfill_or_overwrite(tmp_path):
     assert box.read_pending(tmp_path)["pending_count"] == box.MAX_PENDING_MESSAGES
 
 
-@pytest.mark.parametrize("operation", ["send", "read", "ack"])
+@pytest.mark.parametrize("operation", ["send", "read", "ack", "auto_ack", "archive"])
 def test_contended_mailbox_keeps_published_mail_readable(tmp_path, operation):
     item = _send(tmp_path)
     context = multiprocessing.get_context("spawn")
     ready, done, result = context.Event(), context.Event(), context.Queue()
     process = context.Process(target=_contended_worker,
                               args=(str(tmp_path), operation, item["message_id"], ready, done, result))
-    with box._FileLock(tmp_path / ".lock"):
+    with file_lock(tmp_path / ".lock"):
         process.start()
         try:
             assert ready.wait(10), "mailbox worker did not start"
@@ -180,7 +186,7 @@ def test_contended_mailbox_keeps_published_mail_readable(tmp_path, operation):
                 assert outcome["messages"] == [item]
             else:
                 assert error == "TimeoutError", (error, outcome)
-                assert "retry" in outcome.lower()
+                assert outcome == "Peer inbox is busy; retry the operation"
             process.join(timeout=5)
             assert process.exitcode == 0
         finally:
@@ -189,6 +195,36 @@ def test_contended_mailbox_keeps_published_mail_readable(tmp_path, operation):
             process.join(timeout=5)
             result.close()
             result.join_thread()
+    assert box.read_pending(tmp_path)["messages"] == [item]
+
+
+def test_explicit_mutations_wait_but_automatic_receipts_try_once(tmp_path, monkeypatch):
+    timeouts = []
+
+    @contextmanager
+    def observe_lock(path, *, timeout):
+        timeouts.append(timeout)
+        with file_lock(path, timeout=timeout):
+            yield
+
+    monkeypatch.setattr(box, "file_lock", observe_lock)
+    first = _send(tmp_path)
+    assert box.acknowledge(tmp_path, [first["message_id"]])["success"]
+    second = _send(tmp_path)
+    assert box.archive_pending(tmp_path) == 1
+    assert box.acknowledge(tmp_path, [second["message_id"]], lock_timeout=0.0)["success"]
+    assert timeouts == [2.0, 2.0, 2.0, 0.0, 0.0]
+    assert box.read_pending(tmp_path)["messages"] == []
+
+
+def test_lock_filesystem_failure_keeps_mail_and_is_not_reported_as_busy(tmp_path):
+    item = _send(tmp_path)
+    lock = tmp_path / ".lock"
+    lock.unlink()
+    lock.mkdir()
+    with pytest.raises(OSError) as caught:
+        box.acknowledge(tmp_path, [item["message_id"]])
+    assert not isinstance(caught.value, TimeoutError)
     assert box.read_pending(tmp_path)["messages"] == [item]
 
 
@@ -266,13 +302,19 @@ def test_bad_metadata_does_not_enter_tool_context(tmp_path, metadata):
     assert box.read_pending(tmp_path)["messages"] == []
 
 
-def test_failed_publication_never_exposes_partial_message(tmp_path, monkeypatch):
+@pytest.mark.parametrize("error", [OSError("publication unavailable"), TimeoutError("publication stalled")])
+def test_failed_publication_never_exposes_partial_message_and_releases_lock(tmp_path, monkeypatch, error):
     def failed(*args, **kwargs):
-        raise OSError("publication unavailable")
-    monkeypatch.setattr(box, "atomic_json_write", failed)
-    with pytest.raises(OSError):
-        _send(tmp_path)
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(box, "atomic_json_write", failed)
+        with pytest.raises(type(error)) as caught:
+            _send(tmp_path)
+        assert caught.value is error
     assert box.read_pending(tmp_path)["messages"] == []
+    item = _send(tmp_path, "retry after publication failure")
+    assert box.read_pending(tmp_path)["messages"] == [item]
 
 
 def test_symlink_inbox_cannot_redirect_to_neighbor(tmp_path):

@@ -1,8 +1,8 @@
 name: peer-messaging
-version: 0.13.3
+version: 0.14.0
 manifest_version: 2
 api_version: 1
-description: Passive local peer mail with immediate-family boundaries.
+description: Passive local peer mail with immediate-family boundaries and optional same-turn delivery of ready background results.
 license: MIT
 author: Xipong
 provides_tools:

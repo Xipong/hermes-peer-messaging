@@ -264,7 +264,7 @@ import json
 import sys
 from hermes_cli.plugins import discover_plugins
 from model_tools import handle_function_call
-from tools import delegate_tool_registry
+from agent.subagents import registry as delegate_tool_registry
 
 assert not delegate_tool_registry._active_subagents
 discover_plugins(force=True)
@@ -277,8 +277,9 @@ print("PEER_RESULT:" + result)
         [sys.executable, "-c", script, tool, sid, json.dumps(args)],
         cwd=Path(hermes_constants.__file__).resolve().parent,
         env={**os.environ, "HERMES_HOME": str(home), "HERMES_DISABLE_LAZY_INSTALLS": "1"},
-        capture_output=True, text=True, timeout=30, check=True,
+        capture_output=True, text=True, timeout=30, check=False,
     )
+    assert child.returncode == 0, child.stdout + child.stderr
     results = [line.removeprefix("PEER_RESULT:") for line in child.stdout.splitlines()
                if line.startswith("PEER_RESULT:")]
     assert len(results) == 1, child.stdout + child.stderr

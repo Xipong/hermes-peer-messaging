@@ -223,13 +223,14 @@ def test_later_execution_middleware_prevents_unprovable_auto_ack(install):
 
 
 def test_auto_ack_does_not_wait_on_mailbox_lock_and_can_retry(install):
-    box = import_module("peer-messaging.mailbox")
+    file_lock = import_module("peer-messaging.host_storage").file_lock
+
     key = queue()
     delivery = new_delivery()
     carried = attach(delivery, install)
     row = persist(install, tool_row(carried))
     prepare(delivery, [row], [tool_row(carried)])
-    with box._FileLock(inbox(install) / ".lock"):
+    with file_lock(inbox(install) / ".lock"):
         with patch("pm.filesystem.time.sleep") as sleep:
             complete(delivery)
         sleep.assert_not_called()
