@@ -4,13 +4,12 @@ from importlib import import_module
 from types import SimpleNamespace
 import pytest
 
-from tests.gateway.test_worker_delegation_inject import (
-    _worker, _carrier, worker_delegation_handlers, AuthorityRefusal, transcript_rows, seed_session,
-)
-
 
 @pytest.mark.parametrize('delivery', ['inject', 'after_turn'])
 def test_worker_delegation_keeps_immutable_parent_across_verified_compression(tmp_path, monkeypatch, delivery):
+    from tests.gateway.test_worker_delegation_inject import (
+        _worker, _carrier, worker_delegation_handlers, AuthorityRefusal, transcript_rows, seed_session,
+    )
     attach_ready_injects_to_tool_results = import_module("peer-messaging.delegation_inject").attach_ready_injects_to_tool_results
     acknowledge_pending_injects = import_module("peer-messaging.delegation_inject").acknowledge_pending_injects
     from agent.session_persistence import _db_flush_row, _db_flush_write

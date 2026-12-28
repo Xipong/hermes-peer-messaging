@@ -376,11 +376,14 @@ def handler(operation):
 
 
 def register(ctx):
-    # Older Hermes releases support mail but have no carrier module or ctx method.
+    bridge = None
     if callable(getattr(ctx, "register_tool_result_carrier", None)):
         from .carriers import ReadyResultsCarrier
 
         ctx.register_tool_result_carrier(ReadyResultsCarrier())
+    else:
+        from .stock_runtime import install
+        bridge = install(ctx)
 
     def tool(name, operation, description, properties, required=(), emoji="📬"):
         schema = {"name": name, "description": description, "parameters": {
@@ -422,7 +425,20 @@ def register(ctx):
     delivery = InboxDelivery()
     notices = InboxNotices(delivery)
     ctx.register_hook("pre_llm_call", notices.before_turn)
-    ctx.register_hook("transform_tool_result", notices.after_tool)
+    def after_tool(*, tool_name, result, **kwargs):
+        updated = notices.after_tool(tool_name=tool_name, result=result, **kwargs)
+        if tool_name == "delegate_task" and bridge is not None:
+            try:
+                original = updated if updated is not None else result
+                changed = bridge.dispatched(args=kwargs.get("args") or {}, session_id=kwargs.get("session_id"),
+                                            turn_id=kwargs.get("turn_id"), result=original)
+                if changed is not original:
+                    return changed
+            except Exception:
+                LOG.debug("Using ordinary delegation delivery", exc_info=True)
+        return updated
+
+    ctx.register_hook("transform_tool_result", after_tool if bridge is not None else notices.after_tool)
     ctx.register_hook("pre_api_request", delivery.before_request)
     ctx.register_hook("post_api_request", delivery.after_request)
     ctx.register_hook("api_request_error", delivery.request_error)
